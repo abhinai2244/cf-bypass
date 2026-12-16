@@ -59,8 +59,14 @@ async function turnstile({ domain, proxy, siteKey, action, cdata }: TurnstileDat
 </script>
 </body></html>`;
 
-            const domainSlash = domain.endsWith('/') ? domain : domain + '/';
-            const domainNoSlash = domain.endsWith('/') ? domain.slice(0, -1) : domain;
+            // Extract hostname for matching (handles redirects, paths, etc.)
+            let targetHost: string;
+            try {
+                targetHost = new URL(domain.startsWith('http') ? domain : 'https://' + domain).hostname;
+            } catch {
+                targetHost = domain.replace(/^https?:\/\//, '').split('/')[0];
+            }
+            let fakeServed = false;
 
             await page.setRequestInterception(true);
             page.removeAllListeners("request");
@@ -69,8 +75,8 @@ async function turnstile({ domain, proxy, siteKey, action, cdata }: TurnstileDat
                     const reqUrl = request.url();
                     const type = request.resourceType();
 
-                    if ((reqUrl === domainNoSlash || reqUrl === domainSlash) && type === "document") {
-                        // Serve our fake page with turnstile widget
+                    if (!fakeServed && type === "document" && reqUrl.includes(targetHost)) {
+                        fakeServed = true;
                         await request.respond({
                             status: 200,
                             contentType: "text/html",
@@ -84,7 +90,6 @@ async function turnstile({ domain, proxy, siteKey, action, cdata }: TurnstileDat
                         reqUrl.includes("challenges.cloudflare.com") ||
                         reqUrl.includes("/cdn-cgi/challenge-platform/")
                     ) {
-                        // Let CF scripts and challenge iframes load from real CF servers
                         await request.continue();
                     } else {
                         await request.abort();
