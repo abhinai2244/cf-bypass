@@ -1,30 +1,19 @@
-import fs from 'fs';
-import path from 'path';
-
-const API_JS_PATTERN = /challenges\.cloudflare\.com\/turnstile\/v0\/[^/]*\/api\.js/;
-
-let cachedApiJs: Buffer | null = null;
-function getApiJs(): Buffer {
-    if (!cachedApiJs) {
-        cachedApiJs = fs.readFileSync(path.join(__dirname, '../js/api.js'));
-    }
-    return cachedApiJs;
-}
-
 interface TurnstileData {
     domain: string;
     siteKey: string;
+    action?: string;
+    cdata?: string;
     proxy?: {
         username?: string;
         password?: string;
     };
 }
 
-async function turnstile({ domain, proxy, siteKey }: TurnstileData, page: any): Promise<string> {
+async function turnstile({ domain, proxy, siteKey, action, cdata }: TurnstileData, page: any): Promise<string> {
     if (!domain) throw new Error("Missing domain/url parameter");
     if (!siteKey) throw new Error("Missing siteKey/sitekey parameter");
 
-    const timeout = (global as any).timeOut || 60000;
+    const timeout = Math.min((global as any).timeOut || 30000, 30000);
 
     return new Promise(async (resolve, reject) => {
         let isResolved = false;
@@ -49,22 +38,22 @@ async function turnstile({ domain, proxy, siteKey }: TurnstileData, page: any): 
                 });
             }
 
+            // Build turnstile.render options
+            let renderOpts = `sitekey: '${siteKey}',
+        callback: function(token) {
+          window.__cfToken = token;
+        }`;
+            if (action) renderOpts += `,\n        action: '${action}'`;
+            if (cdata) renderOpts += `,\n        cdata: '${cdata}'`;
+
             const htmlContent = `<!DOCTYPE html>
-<html><head><meta charset="utf-8"></head><body>
+<html><head><meta charset="utf-8"><title>Verification</title></head><body>
 <div class="turnstile"></div>
 <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onloadTurnstileCallback" defer></script>
 <script>
   window.onloadTurnstileCallback = function () {
     turnstile.render('.turnstile', {
-      sitekey: '${siteKey}',
-      callback: function (token) {
-        window.__cfToken = token;
-        var c = document.createElement('input');
-        c.type = 'hidden';
-        c.name = 'cf-response';
-        c.value = token;
-        document.body.appendChild(c);
-      },
+        ${renderOpts}
     });
   };
 </script>
@@ -72,7 +61,6 @@ async function turnstile({ domain, proxy, siteKey }: TurnstileData, page: any): 
 
             const domainSlash = domain.endsWith('/') ? domain : domain + '/';
             const domainNoSlash = domain.endsWith('/') ? domain.slice(0, -1) : domain;
-            const apiJsBody = getApiJs();
 
             await page.setRequestInterception(true);
             page.removeAllListeners("request");
@@ -82,6 +70,7 @@ async function turnstile({ domain, proxy, siteKey }: TurnstileData, page: any): 
                     const type = request.resourceType();
 
                     if ((reqUrl === domainNoSlash || reqUrl === domainSlash) && type === "document") {
+                        // Serve our fake page with turnstile widget
                         await request.respond({
                             status: 200,
                             contentType: "text/html",
@@ -91,16 +80,11 @@ async function turnstile({ domain, proxy, siteKey }: TurnstileData, page: any): 
                         await request.abort();
                     } else if (reqUrl.includes("challenges.cloudflare.com/reports/")) {
                         await request.abort();
-                    } else if (API_JS_PATTERN.test(reqUrl)) {
-                        await request.respond({
-                            status: 200,
-                            contentType: 'application/javascript',
-                            body: apiJsBody,
-                        });
                     } else if (
                         reqUrl.includes("challenges.cloudflare.com") ||
                         reqUrl.includes("/cdn-cgi/challenge-platform/")
                     ) {
+                        // Let CF scripts and challenge iframes load from real CF servers
                         await request.continue();
                     } else {
                         await request.abort();
@@ -112,7 +96,7 @@ async function turnstile({ domain, proxy, siteKey }: TurnstileData, page: any): 
 
             const token = await page.waitForFunction(
                 () => (window as any).__cfToken || null,
-                { timeout, polling: 50 }
+                { timeout, polling: 25 }
             ).then((handle: any) => handle.jsonValue());
 
             if (!token || token.length < 10) {

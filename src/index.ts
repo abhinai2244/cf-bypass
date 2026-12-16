@@ -101,15 +101,121 @@ function normalizePayload(data: any) {
     };
 }
 
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+let totalSolves = 0;
+let successSolves = 0;
+let failedSolves = 0;
+const startedAt = Date.now();
+
 app.get('/', (_req: Request, res: Response) => {
     res.json({
         status: 'running',
         version: '2.0',
         endpoints: {
-            solve: 'POST /cloudflare',
+            solve: 'POST /solve',
+            cloudflare: 'POST /cloudflare',
+            health: 'GET /health',
+            stats: 'GET /stats',
         },
-        docs: 'https://cantarellasolver.me',
     });
+});
+
+app.get('/health', (_req: Request, res: Response) => {
+    res.json({ status: 'ok' });
+});
+
+app.get('/stats', (_req: Request, res: Response) => {
+    res.json({
+        total: totalSolves,
+        success: successSolves,
+        failed: failedSolves,
+        active: MAX_BROWSER_LIMIT - (global as any).browserLimit,
+        capacity: MAX_BROWSER_LIMIT,
+        uptime_ms: Date.now() - startedAt,
+    });
+});
+
+// Cantarella-compatible /solve endpoint
+app.post('/solve', async (req: Request, res: Response): Promise<any> => {
+    const startTime = Date.now();
+    const body = req.body || {};
+    const url = body.url;
+    const sitekey = body.sitekey || body.siteKey;
+    const action = body.action;
+    const cdata = body.cdata;
+
+    if (!url) {
+        return res.status(400).json({
+            token: null, clearance: null, clearance_cookie_name: null,
+            cookies: null, user_agent: USER_AGENT, solve_time_ms: 0,
+            error: 'missing url parameter',
+        });
+    }
+
+    if ((global as any).browserLimit <= 0) {
+        return res.status(429).json({
+            token: null, clearance: null, clearance_cookie_name: null,
+            cookies: null, user_agent: USER_AGENT, solve_time_ms: 0,
+            error: 'at capacity',
+        });
+    }
+
+    totalSolves++;
+    (global as any).browserLimit--;
+    let page;
+
+    try {
+        page = await getPage();
+
+        if (sitekey) {
+            // Turnstile mode
+            const token = await turnstile({ domain: url, siteKey: sitekey, action, cdata } as any, page);
+            const solveTime = Date.now() - startTime;
+            successSolves++;
+            return res.json({
+                token,
+                clearance: null,
+                clearance_cookie_name: null,
+                cookies: null,
+                user_agent: USER_AGENT,
+                solve_time_ms: solveTime,
+                error: null,
+            });
+        } else {
+            // IUAM mode
+            const result = await iuam({ domain: url } as any, page);
+            const solveTime = Date.now() - startTime;
+            const cookies = (result.cookies || []).map((c: any) => ({ name: c.name, value: c.value }));
+            const clearanceCookie = cookies.find((c: any) => c.name === 'cf_clearance');
+            successSolves++;
+            return res.json({
+                token: null,
+                clearance: result.cf_clearance || (clearanceCookie ? clearanceCookie.value : null),
+                clearance_cookie_name: 'cf_clearance',
+                cookies,
+                user_agent: result.user_agent || USER_AGENT,
+                solve_time_ms: solveTime,
+                error: null,
+            });
+        }
+    } catch (err: any) {
+        const solveTime = Date.now() - startTime;
+        failedSolves++;
+        return res.status(502).json({
+            token: null,
+            clearance: null,
+            clearance_cookie_name: null,
+            cookies: null,
+            user_agent: USER_AGENT,
+            solve_time_ms: solveTime,
+            error: err.message || 'solve failed',
+        });
+    } finally {
+        if (page) {
+            try { await page.close(); } catch {}
+        }
+        (global as any).browserLimit++;
+    }
 });
 
 app.post('/cloudflare', async (req: Request, res: Response): Promise<any> => {
