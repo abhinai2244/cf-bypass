@@ -186,4 +186,4 @@ Interested in the **complete sandbox source code** with advanced features, custo
 
 - 🌐 **Website & API Keys:** [cantarellasolver.me](https://cantarellasolver.me)
 - 💬 **Telegram (DM):** [@cantarellasolver](https://t.me/cantarellasolver)
-- 📢 **Channel:** [CANTARELLASOLVES](https://t.me/cantarellasolves)
+* 📢 **Channel:** [CANTARELLASOLVES](https://t.me/cantarellasolves)
